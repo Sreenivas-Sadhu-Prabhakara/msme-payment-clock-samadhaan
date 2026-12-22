@@ -7,3 +7,4 @@ payment-clock-data.json
 # built binaries
 /payment-clock
 /msme-payment-clock-samadhaan
+.tmp/

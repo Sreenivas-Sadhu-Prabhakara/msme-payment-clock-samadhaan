@@ -58,12 +58,12 @@
 
         <h2>The rule it implements</h2>
         <p>Under <b>section 15 of the Micro, Small and Medium Enterprises Development Act 2006</b>, a buyer must pay a registered micro or small supplier on or before the date agreed upon in writing, and <i>in no case shall the period agreed upon between the supplier and the buyer in writing exceed forty-five days</i> from the day of acceptance or the day of deemed acceptance. Where there is no agreement in writing, the period is fifteen days. The tool treats the last day of that period as the appointed day:</p>
-        <pre><code>appointed day = agreed date, if one was agreed in writing
+        <pre tabindex="0"><code>appointed day = agreed date, if one was agreed in writing
               = day of acceptance + 15 days, if not
               = day of acceptance + 45 days, if the agreed date is later than that</code></pre>
         <p>Section 2(b) of the Act defines the appointed day as the day immediately following the expiry of that period, so interest runs from the day after the date the tool shows.</p>
         <p>Under <b>section 16</b>, once the appointed day has passed the buyer is liable to pay <i>compound interest with monthly interest to the supplier on that amount from the appointed day at three times of the bank rate notified by the Reserve Bank</i>. The tool implements those monthly rests literally:</p>
-        <pre><code>annual rate       = 3 x RBI Bank Rate
+        <pre tabindex="0"><code>annual rate       = 3 x RBI Bank Rate
 each whole month  : balance = balance x (1 + annual rate / 12)
 trailing part     : balance = balance + balance x annual rate x days / 365
 interest          = balance - principal</code></pre>
@@ -73,7 +73,7 @@ interest          = balance - principal</code></pre>
 
         <h2>Install &amp; run</h2>
         <p>One binary, standard library only, no dependencies to install and no build step beyond Go itself.</p>
-        <pre><code>git clone https://github.com/sreenivas-sadhu-prabhakara/msme-payment-clock-samadhaan.git
+        <pre tabindex="0"><code>git clone https://github.com/sreenivas-sadhu-prabhakara/msme-payment-clock-samadhaan.git
 cd msme-payment-clock-samadhaan
 
 # run it straight away
