@@ -26,7 +26,7 @@ import (
 const moneyEpsilon = 0.005
 
 // Supplier is the micro or small enterprise chasing payment. These details go
-// at the head of every letter and of the Samadhaan working paper.
+// at the head of every letter and of the council working paper.
 type Supplier struct {
 	Name        string `json:"name"`
 	UdyamNumber string `json:"udyamNumber"`
@@ -147,12 +147,12 @@ func (inv Invoice) OutstandingPrincipal() float64 {
 }
 
 // Status computes where the invoice stands on the given date at the given Bank
-// Rate.
+// Rates.
 //
 // A settled invoice that was paid after its appointed day still shows the
 // interest that accrued up to the day the money arrived, because paying the
 // principal late does not extinguish the s.16 liability.
-func (inv Invoice) Status(asOf Day, bankRatePct float64) Status {
+func (inv Invoice) Status(asOf Day, rates Rates) Status {
 	appointed := inv.AppointedDay()
 	st := Status{
 		State:                Within,
@@ -172,13 +172,13 @@ func (inv Invoice) Status(asOf Day, bankRatePct float64) Status {
 			paidOn = asOf
 		}
 		st.DaysOverdue = max(appointed.DaysUntil(paidOn), 0)
-		st.Period = Describe(inv.Amount, appointed, paidOn, bankRatePct)
+		st.Period = Describe(inv.Amount, appointed, paidOn, rates)
 	default:
 		days := inv.DaysOverdue(asOf)
 		if days > 0 {
 			st.State = Overdue
 			st.DaysOverdue = days
-			st.Period = Describe(st.OutstandingPrincipal, appointed, asOf, bankRatePct)
+			st.Period = Describe(st.OutstandingPrincipal, appointed, asOf, rates)
 		} else if !appointed.IsZero() && !asOf.IsZero() {
 			st.DaysLeft = max(asOf.DaysUntil(appointed), 0)
 		}
@@ -199,21 +199,17 @@ type Summary struct {
 	Interest             float64 `json:"interest"`
 	TotalDue             float64 `json:"totalDue"`
 	AsOf                 Day     `json:"asOf"`
-	BankRatePct          float64 `json:"bankRatePct"`
-	AnnualRatePct        float64 `json:"annualRatePct"`
 }
 
 // Totals adds up the invoices as at asOf. Interest includes interest on
 // invoices that were settled late, which is still payable.
-func Totals(invoices []Invoice, asOf Day, bankRatePct float64) Summary {
+func Totals(invoices []Invoice, asOf Day, rates Rates) Summary {
 	sum := Summary{
-		Count:         len(invoices),
-		AsOf:          asOf,
-		BankRatePct:   bankRatePct,
-		AnnualRatePct: AnnualRatePct(bankRatePct),
+		Count: len(invoices),
+		AsOf:  asOf,
 	}
 	for _, inv := range invoices {
-		st := inv.Status(asOf, bankRatePct)
+		st := inv.Status(asOf, rates)
 		switch st.State {
 		case Within:
 			sum.Within++

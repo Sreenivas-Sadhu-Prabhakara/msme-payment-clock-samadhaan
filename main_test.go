@@ -65,7 +65,7 @@ const validInvoice = `{"id":"","no":"VPW/2026/041","date":"2026-01-05","acceptan
 	"amount":486500,"buyerName":"Nandi Agro Equipment Ltd","buyerGstin":"29abcde1234f1z5",
 	"agreedPaymentDate":"","amountReceived":0,"receivedDate":""}`
 
-func TestStateStartsEmptyAtTheDefaultBankRate(t *testing.T) {
+func TestStateStartsEmptyAtTheDatedBankRates(t *testing.T) {
 	h, _, _ := newTestServer(t)
 
 	rec := do(t, h, "GET", "/api/state", "")
@@ -77,11 +77,11 @@ func TestStateStartsEmptyAtTheDefaultBankRate(t *testing.T) {
 	if len(got.Invoices) != 0 || got.Summary.Count != 0 {
 		t.Fatalf("a fresh ledger holds %d invoices, want none", len(got.Invoices))
 	}
-	if got.BankRatePct != clock.BankRateDefaultPct {
-		t.Fatalf("BankRatePct = %.2f, want the documented default %.2f", got.BankRatePct, clock.BankRateDefaultPct)
+	if got.BankRatePct != 0 || got.RateNote != "" {
+		t.Fatalf("a fresh ledger holds the single rate %.2f with note %q, want the dated rates", got.BankRatePct, got.RateNote)
 	}
-	if got.AnnualRatePct != clock.AnnualRatePct(clock.BankRateDefaultPct) {
-		t.Fatalf("AnnualRatePct = %.2f, want %.2f", got.AnnualRatePct, clock.AnnualRatePct(clock.BankRateDefaultPct))
+	if got.AsOfBankRatePct != 5.50 || got.AnnualRatePct != 16.50 {
+		t.Fatalf("rate on %s = %.2f/%.2f, want 5.50/16.50", testDay, got.AsOfBankRatePct, got.AnnualRatePct)
 	}
 	if got.AsOf.String() != testDay || got.Today.String() != testDay {
 		t.Fatalf("as-of/today = %q/%q, want %q", got.AsOf, got.Today, testDay)
@@ -286,7 +286,9 @@ func TestSettings(t *testing.T) {
 		body string
 	}{
 		{name: "a malformed Udyam number", body: `{"supplier":{"udyamNumber":"UDYAM-3-1234"},"bankRatePct":6.5}`},
-		{name: "a zero Bank Rate", body: `{"supplier":{},"bankRatePct":0}`},
+		{name: "an own rate without a date", body: `{"supplier":{},"bankRatePct":0,"bankRates":[{"from":"","pct":6}]}`},
+		{name: "an own rate of zero", body: `{"supplier":{},"bankRatePct":0,"bankRates":[{"from":"2027-02-05","pct":0}]}`},
+		{name: "two own rates on one date", body: `{"supplier":{},"bankRatePct":0,"bankRates":[{"from":"2027-02-05","pct":6},{"from":"2027-02-05","pct":7}]}`},
 		{name: "a negative Bank Rate", body: `{"supplier":{},"bankRatePct":-1}`},
 		{name: "an absurd Bank Rate", body: `{"supplier":{},"bankRatePct":120}`},
 	}
@@ -330,7 +332,7 @@ func TestDocuments(t *testing.T) {
 		{
 			name:     "samadhaan packet",
 			body:     `{"kind":"samadhaan","invoiceId":"","buyer":"Nandi Agro Equipment Ltd","asOf":"` + testDay + `"}`,
-			contains: []string{"MSME SAMADHAAN", "UDYAM-KR-03-0001234", "AMOUNT CLAIMED", "VPW/2026/041"},
+			contains: []string{"FACILITATION COUNCIL", "https://odr.msme.gov.in", "UDYAM-KR-03-0001234", "AMOUNT CLAIMED", "VPW/2026/041"},
 		},
 	}
 	for _, tt := range tests {
@@ -382,7 +384,7 @@ func TestEmbeddedUIIsServed(t *testing.T) {
 		path     string
 		contains string
 	}{
-		{path: "/", contains: "<h1>MSME 45-day payment clock and Samadhaan complaint builder</h1>"},
+		{path: "/", contains: "<h1>MSME 45-day payment clock and council case builder</h1>"},
 		{path: "/assets/app.js", contains: "payment clock"},
 		{path: "/assets/style.css", contains: "--tool"},
 		{path: "/assets/accent.css", contains: "#6d28d9"},
@@ -419,7 +421,7 @@ func TestStoreRejectsADamagedFileRatherThanOverwritingIt(t *testing.T) {
 	}
 }
 
-func TestStoreKeepsADefaultBankRateForOlderFiles(t *testing.T) {
+func TestStoreWithoutASavedRateUsesTheDatedRates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "payment-clock-data.json")
 	if err := os.WriteFile(path, []byte(`{"version":1,"invoices":[]}`), 0o600); err != nil {
 		t.Fatalf("writing the fixture: %v", err)
@@ -428,8 +430,8 @@ func TestStoreKeepsADefaultBankRateForOlderFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openStore: %v", err)
 	}
-	if got := st.snapshot().BankRatePct; got != clock.BankRateDefaultPct {
-		t.Fatalf("BankRatePct = %.2f for a file without one, want the default %.2f", got, clock.BankRateDefaultPct)
+	if got, ok := st.snapshot().rates().On(clock.NewDay(2026, 12, 22)); !ok || got != 6.25 {
+		t.Fatalf("Bank Rate on 22 December 2026 = %.2f, want 6.25", got)
 	}
 }
 
@@ -476,5 +478,70 @@ func TestServerDefaultsToToday(t *testing.T) {
 	got := newServer(st).today()
 	if want := clock.DayOf(time.Now()); !got.Equal(want) {
 		t.Fatalf("today() = %q, want %q", got, want)
+	}
+}
+
+// oldFile is a data file as the version before December 2026 wrote it: the
+// built-in rate of 6.50 is saved as if the user had chosen it.
+const oldFile = `{"version":1,"supplier":{"name":"","udyamNumber":"","address":"","contact":"","email":""},
+	"bankRatePct":6.5,"invoices":[{"id":"a1","no":"VPW/2026/041","date":"2026-01-05","acceptanceDate":"2026-01-10",
+	"amount":486500,"buyerName":"Nandi Agro Equipment Ltd","buyerGstin":"","agreedPaymentDate":"",
+	"amountReceived":0,"receivedDate":""}]}`
+
+func TestAnOldFileKeepsItsFiguresUntilTheUserTakesTheDatedRates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "payment-clock-data.json")
+	if err := os.WriteFile(path, []byte(oldFile), 0o600); err != nil {
+		t.Fatalf("writing the fixture: %v", err)
+	}
+	st, err := openStore(path)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	srv := newServer(st)
+	srv.today = func() clock.Day { return clock.NewDay(2026, 12, 22) }
+	h := srv.routes()
+
+	got := decodeState(t, do(t, h, "GET", "/api/state?asOf="+testDay, ""))
+	if got.Summary.Interest != 38223.33 {
+		t.Fatalf("interest = %.2f, want the 38223.33 the earlier version showed", got.Summary.Interest)
+	}
+	for _, want := range []string{
+		"saved Bank Rate of 6.50%", "out of date since 09 April 2025", "6.25% since 04 December 2026",
+		"₹ 32,192.17 instead of ₹ 38,223.33",
+	} {
+		if !strings.Contains(got.RateNote, want) {
+			t.Errorf("rate note is missing %q: %s", want, got.RateNote)
+		}
+	}
+
+	// The one action the note offers.
+	got = decodeState(t, do(t, h, "POST", "/api/settings?asOf="+testDay, `{"supplier":{},"bankRatePct":0,"bankRates":[]}`))
+	if got.Summary.Interest != 32192.17 || got.RateNote != "" {
+		t.Fatalf("after taking the dated rates: interest %.2f, note %q; want 32192.17 and no note", got.Summary.Interest, got.RateNote)
+	}
+	reopened, err := openStore(path)
+	if err != nil {
+		t.Fatalf("reopening the data file: %v", err)
+	}
+	if reopened.snapshot().BankRatePct != 0 {
+		t.Fatal("the choice of dated rates was not saved")
+	}
+}
+
+func TestAnOwnRateIsSavedAndUsedFromItsDate(t *testing.T) {
+	h, _, path := newTestServer(t)
+	rec := do(t, h, "POST", "/api/settings", `{"supplier":{},"bankRatePct":0,"bankRates":[{"from":"2027-02-05","pct":6.00}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/settings = %d: %s", rec.Code, rec.Body.String())
+	}
+	st, err := openStore(path)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	rates := st.snapshot().rates()
+	before, _ := rates.On(clock.NewDay(2027, 2, 4))
+	after, _ := rates.On(clock.NewDay(2027, 2, 5))
+	if before != 6.25 || after != 6.00 {
+		t.Fatalf("rate before/after the own step = %.2f/%.2f, want 6.25/6.00", before, after)
 	}
 }

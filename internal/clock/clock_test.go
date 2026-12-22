@@ -237,7 +237,7 @@ func TestInvoiceStatus(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tt.inv.Status(mustDay(t, tt.asOf), BankRateDefaultPct)
+			got := tt.inv.Status(mustDay(t, tt.asOf), savedRate)
 			if got.State != tt.wantState {
 				t.Errorf("State = %q, want %q", got.State, tt.wantState)
 			}
@@ -277,18 +277,17 @@ func TestInvoiceStatusHonoursTheBankRateOverride(t *testing.T) {
 		bankRate float64
 		want     float64
 	}{
-		{bankRate: BankRateDefaultPct, want: 1625},
+		{bankRate: savedPct, want: 1625},
 		{bankRate: 5.75, want: 1437.5},
 		{bankRate: 9.00, want: 2250},
 	}
 	for _, tt := range tests {
-		got := inv.Status(asOf, tt.bankRate)
+		got := inv.Status(asOf, FlatRate(tt.bankRate))
 		if math.Abs(got.Interest-tt.want) > tol {
 			t.Fatalf("at a Bank Rate of %.2f%% interest = %.2f, want %.2f", tt.bankRate, got.Interest, tt.want)
 		}
-		if got.Period.BankRatePct != tt.bankRate || got.Period.AnnualRatePct != AnnualRatePct(tt.bankRate) {
-			t.Fatalf("working shows %.2f%%/%.2f%%, want %.2f%%/%.2f%%",
-				got.Period.BankRatePct, got.Period.AnnualRatePct, tt.bankRate, AnnualRatePct(tt.bankRate))
+		if len(got.Period.Stretches) != 1 || got.Period.Stretches[0].BankRatePct != tt.bankRate {
+			t.Fatalf("the period carried %+v, want one stretch at a Bank Rate of %.2f%%", got.Period.Stretches, tt.bankRate)
 		}
 	}
 }
@@ -306,7 +305,7 @@ func TestTotals(t *testing.T) {
 		{No: "D", BuyerName: "Buyer Two", Amount: 25000, AcceptanceDate: mustDay(t, "2026-01-10"),
 			AmountReceived: 25000, ReceivedDate: mustDay(t, "2026-01-20")},
 	}
-	got := Totals(invoices, mustDay(t, "2026-02-25"), BankRateDefaultPct)
+	got := Totals(invoices, mustDay(t, "2026-02-25"), savedRate)
 
 	if got.Count != 4 || got.Overdue != 2 || got.Within != 1 || got.Settled != 1 {
 		t.Fatalf("counts = %d total, %d overdue, %d within, %d settled; want 4, 2, 1, 1",
@@ -321,13 +320,10 @@ func TestTotals(t *testing.T) {
 	if want := 212600.0; math.Abs(got.TotalDue-want) > tol {
 		t.Fatalf("TotalDue = %.2f, want %.2f", got.TotalDue, want)
 	}
-	if got.BankRatePct != BankRateDefaultPct || got.AnnualRatePct != AnnualRatePct(BankRateDefaultPct) {
-		t.Fatalf("Totals carried %.2f%%/%.2f%%, want the rate it was given", got.BankRatePct, got.AnnualRatePct)
-	}
 }
 
 func TestTotalsOfNothing(t *testing.T) {
-	got := Totals(nil, mustDay(t, "2026-02-25"), BankRateDefaultPct)
+	got := Totals(nil, mustDay(t, "2026-02-25"), savedRate)
 	if got.Count != 0 || got.OutstandingPrincipal != 0 || got.Interest != 0 || got.TotalDue != 0 {
 		t.Fatalf("Totals(nil) = %+v, want everything zero", got)
 	}

@@ -1,5 +1,5 @@
 // Command msme-payment-clock-samadhaan runs the MSME 45-day payment clock and
-// Samadhaan complaint builder on your own machine.
+// Facilitation Council complaint builder on your own machine.
 //
 // It serves a small web UI on 127.0.0.1 and keeps everything in one local JSON
 // file. It makes no outbound connections of any kind, and it never sends,
@@ -118,18 +118,24 @@ func headers(next http.Handler) http.Handler {
 // stateResponse is what the UI renders: the stored ledger plus everything the
 // domain computes from it on the chosen date.
 type stateResponse struct {
-	Supplier           clock.Supplier `json:"supplier"`
-	BankRatePct        float64        `json:"bankRatePct"`
-	BankRateDefaultPct float64        `json:"bankRateDefaultPct"`
-	AnnualRatePct      float64        `json:"annualRatePct"`
-	InterestMultiple   int            `json:"interestMultiple"`
-	NoAgreementDays    int            `json:"noAgreementDays"`
-	MaxAgreedDays      int            `json:"maxAgreedDays"`
-	AsOf               clock.Day      `json:"asOf"`
-	Today              clock.Day      `json:"today"`
-	Invoices           []invoiceView  `json:"invoices"`
-	Buyers             []string       `json:"buyers"`
-	Summary            clock.Summary  `json:"summary"`
+	Supplier clock.Supplier `json:"supplier"`
+	// BankRatePct is the saved single rate, or zero when the dated rates apply.
+	BankRatePct float64 `json:"bankRatePct"`
+	// AsOfBankRatePct is the Bank Rate used on the as-of date, zero if none is on record.
+	AsOfBankRatePct  float64       `json:"asOfBankRatePct"`
+	AnnualRatePct    float64       `json:"annualRatePct"`
+	BankRates        clock.Rates   `json:"bankRates"`
+	OwnBankRates     clock.Rates   `json:"ownBankRates"`
+	RatesCheckedOn   clock.Day     `json:"ratesCheckedOn"`
+	RateNote         string        `json:"rateNote"`
+	InterestMultiple int           `json:"interestMultiple"`
+	NoAgreementDays  int           `json:"noAgreementDays"`
+	MaxAgreedDays    int           `json:"maxAgreedDays"`
+	AsOf             clock.Day     `json:"asOf"`
+	Today            clock.Day     `json:"today"`
+	Invoices         []invoiceView `json:"invoices"`
+	Buyers           []string      `json:"buyers"`
+	Summary          clock.Summary `json:"summary"`
 }
 
 // invoiceView is one stored invoice with its computed position.
@@ -140,24 +146,54 @@ type invoiceView struct {
 
 func (s *server) state(asOf clock.Day) stateResponse {
 	data := s.store.snapshot()
+	rates := data.rates()
 	views := make([]invoiceView, 0, len(data.Invoices))
 	for _, inv := range data.Invoices {
-		views = append(views, invoiceView{Invoice: inv, Status: inv.Status(asOf, data.BankRatePct)})
+		views = append(views, invoiceView{Invoice: inv, Status: inv.Status(asOf, rates)})
 	}
+	asOfRate, _ := rates.On(asOf)
+	summary := clock.Totals(data.Invoices, asOf, rates)
 	return stateResponse{
-		Supplier:           data.Supplier,
-		BankRatePct:        data.BankRatePct,
-		BankRateDefaultPct: clock.BankRateDefaultPct,
-		AnnualRatePct:      clock.AnnualRatePct(data.BankRatePct),
-		InterestMultiple:   clock.InterestMultiple,
-		NoAgreementDays:    clock.NoAgreementDays,
-		MaxAgreedDays:      clock.MaxAgreedDays,
-		AsOf:               asOf,
-		Today:              s.today(),
-		Invoices:           views,
-		Buyers:             clock.Buyers(data.Invoices),
-		Summary:            clock.Totals(data.Invoices, asOf, data.BankRatePct),
+		Supplier:         data.Supplier,
+		BankRatePct:      data.BankRatePct,
+		AsOfBankRatePct:  asOfRate,
+		AnnualRatePct:    clock.AnnualRatePct(asOfRate),
+		BankRates:        clock.WithOwn(data.BankRates),
+		OwnBankRates:     append(clock.Rates{}, data.BankRates...),
+		RatesCheckedOn:   clock.RBIBankRatesCheckedOn,
+		RateNote:         s.rateNote(data, asOf, summary.Interest),
+		InterestMultiple: clock.InterestMultiple,
+		NoAgreementDays:  clock.NoAgreementDays,
+		MaxAgreedDays:    clock.MaxAgreedDays,
+		AsOf:             asOf,
+		Today:            s.today(),
+		Invoices:         views,
+		Buyers:           clock.Buyers(data.Invoices),
+		Summary:          summary,
 	}
+}
+
+// rateNote warns about a saved single rate and shows what the dated rates would
+// give, so the user can choose. It is empty when the dated rates are in use.
+func (s *server) rateNote(data ledger, asOf clock.Day, interest float64) string {
+	if data.BankRatePct <= 0 {
+		return ""
+	}
+	dated := clock.WithOwn(data.BankRates)
+	note := clock.FlatRateNote(data.BankRatePct, dated, s.today())
+	if other := clock.Totals(data.Invoices, asOf, dated).Interest; other != interest {
+		note += fmt.Sprintf(" With the RBI rate for each period, the interest on all invoices is ₹ %s instead of ₹ %s.",
+			clock.FormatINR(other), clock.FormatINR(interest))
+	}
+	unrated := 0
+	for _, inv := range data.Invoices {
+		unrated += inv.Status(asOf, dated).Period.UnratedDays
+	}
+	if unrated > 0 {
+		note += fmt.Sprintf(" That leaves out %d invoice day(s) before %s, for which you would add the rate yourself.",
+			unrated, dated[0].From.Pretty())
+	}
+	return note
 }
 
 func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -248,10 +284,12 @@ func (s *server) handleDeleteInvoice(w http.ResponseWriter, r *http.Request) {
 	s.writeState(w, r, http.StatusOK)
 }
 
-// settingsRequest carries the supplier's own details and the Bank Rate to use.
+// settingsRequest carries the supplier's own details and the Bank Rates to use:
+// one rate for every delay, or zero for the dated rates plus the user's steps.
 type settingsRequest struct {
 	Supplier    clock.Supplier `json:"supplier"`
 	BankRatePct float64        `json:"bankRatePct"`
+	BankRates   clock.Rates    `json:"bankRates"`
 }
 
 // maxBankRatePct is a sanity bound on the overridable Bank Rate, not a
@@ -274,14 +312,28 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if in.BankRatePct <= 0 || in.BankRatePct > maxBankRatePct {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("enter the Reserve Bank of India Bank Rate as a percentage between 0 and %d", maxBankRatePct))
+	if in.BankRatePct < 0 || in.BankRatePct > maxBankRatePct {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("enter the Bank Rate as a percentage up to %d, or leave it blank to use the RBI rates by date", maxBankRatePct))
 		return
+	}
+	seen := map[string]bool{}
+	for i, step := range in.BankRates {
+		if step.From.IsZero() || step.Pct <= 0 || step.Pct > maxBankRatePct {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("a Bank Rate change needs its first day and a percentage above 0 and up to %d", maxBankRatePct))
+			return
+		}
+		if seen[step.From.String()] {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("you already added a Bank Rate from %s: remove that one first", step.From.Pretty()))
+			return
+		}
+		seen[step.From.String()] = true
+		in.BankRates[i].Source = "" // only the built-in steps carry a source
 	}
 
 	if _, err := s.store.update(func(l *ledger) error {
 		l.Supplier = in.Supplier
 		l.BankRatePct = in.BankRatePct
+		l.BankRates = in.BankRates
 		return nil
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -304,6 +356,8 @@ type documentResponse struct {
 	Title string `json:"title"`
 	Text  string `json:"text"`
 	AsOf  string `json:"asOf"`
+	// Note is for the screen only: the document rests on a single saved rate.
+	Note string `json:"note"`
 }
 
 func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
@@ -319,7 +373,11 @@ func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := s.store.snapshot()
+	rates := data.rates()
 	out := documentResponse{Kind: in.Kind, AsOf: asOf.String()}
+	if data.BankRatePct > 0 {
+		out.Note = clock.FlatRateNote(data.BankRatePct, clock.WithOwn(data.BankRates), s.today())
+	}
 
 	switch in.Kind {
 	case "reminder", "notice":
@@ -330,10 +388,10 @@ func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Kind == "reminder" {
 			out.Title = "Payment reminder — invoice " + inv.No
-			out.Text = clock.ReminderLetter(data.Supplier, inv, asOf, data.BankRatePct)
+			out.Text = clock.ReminderLetter(data.Supplier, inv, asOf, rates)
 		} else {
 			out.Title = "Notice of demand — invoice " + inv.No
-			out.Text = clock.FormalNotice(data.Supplier, inv, asOf, data.BankRatePct)
+			out.Text = clock.FormalNotice(data.Supplier, inv, asOf, rates)
 		}
 	case "samadhaan":
 		buyer := strings.TrimSpace(in.Buyer)
@@ -345,8 +403,8 @@ func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, fmt.Errorf("no invoices on record for %s", buyer))
 			return
 		}
-		out.Title = "Samadhaan working paper — " + buyer
-		out.Text = clock.SamadhaanPacket(data.Supplier, buyer, data.Invoices, asOf, data.BankRatePct)
+		out.Title = "Facilitation Council working paper — " + buyer
+		out.Text = clock.SamadhaanPacket(data.Supplier, buyer, data.Invoices, asOf, rates)
 	default:
 		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown document kind %q", in.Kind))
 		return

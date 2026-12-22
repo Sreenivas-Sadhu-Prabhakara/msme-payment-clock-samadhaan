@@ -20,12 +20,25 @@ import (
 const fileVersion = 1
 
 // ledger is everything the tool keeps: the supplier's own details, the Bank
-// Rate in force, and the invoices. It is the entire contents of the data file.
+// Rate settings, and the invoices. It is the entire contents of the data file.
 type ledger struct {
-	Version     int             `json:"version"`
-	Supplier    clock.Supplier  `json:"supplier"`
-	BankRatePct float64         `json:"bankRatePct"`
-	Invoices    []clock.Invoice `json:"invoices"`
+	Version  int            `json:"version"`
+	Supplier clock.Supplier `json:"supplier"`
+	// BankRatePct above zero is one rate for the whole of every delay. Files from
+	// before December 2026 all hold one, 6.50 unless the user changed it, and keep
+	// it until the user takes the dated rates. Zero means the dated rates.
+	BankRatePct float64 `json:"bankRatePct"`
+	// BankRates are steps the user added to the built-in dated rates.
+	BankRates clock.Rates     `json:"bankRates,omitempty"`
+	Invoices  []clock.Invoice `json:"invoices"`
+}
+
+// rates is the Bank Rate schedule the figures are computed at.
+func (l ledger) rates() clock.Rates {
+	if l.BankRatePct > 0 {
+		return clock.FlatRate(l.BankRatePct)
+	}
+	return clock.WithOwn(l.BankRates)
 }
 
 // store holds the ledger in memory and writes it to one local JSON file.
@@ -42,7 +55,7 @@ type store struct {
 func openStore(path string) (*store, error) {
 	s := &store{
 		path: path,
-		data: ledger{Version: fileVersion, BankRatePct: clock.BankRateDefaultPct},
+		data: ledger{Version: fileVersion},
 	}
 	raw, err := os.ReadFile(path)
 	switch {
@@ -54,9 +67,6 @@ func openStore(path string) (*store, error) {
 	var data ledger
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, fmt.Errorf("%s is not a data file this tool wrote: %w", path, err)
-	}
-	if data.BankRatePct <= 0 {
-		data.BankRatePct = clock.BankRateDefaultPct
 	}
 	data.Version = fileVersion
 	s.data = data

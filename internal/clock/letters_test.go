@@ -95,7 +95,7 @@ func TestReminderLetter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ReminderLetter(sup, tt.inv, asOf, BankRateDefaultPct)
+			got := ReminderLetter(sup, tt.inv, asOf, savedRate)
 			for _, want := range tt.contains {
 				if !mentions(got, want) {
 					t.Errorf("reminder letter is missing %q\n---\n%s", want, got)
@@ -115,7 +115,7 @@ func TestFormalNoticeCitesTheSectionsAndShowsItsWorking(t *testing.T) {
 	invs := testInvoices(t)
 	asOf := mustDay(t, "2026-06-15")
 
-	got := FormalNotice(sup, invs[1], asOf, BankRateDefaultPct)
+	got := FormalNotice(sup, invs[1], asOf, savedRate)
 	want := []string{
 		"Notice of demand",
 		"sections 15 and 16 of the MSMED Act 2006",
@@ -134,7 +134,7 @@ func TestFormalNoticeCitesTheSectionsAndShowsItsWorking(t *testing.T) {
 		"8,95,450.77",     // total
 		"within 15 days of receipt",
 		"section 18 of the Act",
-		"MSME Samadhaan portal",
+		"MSME ODR portal, https://odr.msme.gov.in",
 		"section 43B(h) of the Income-tax Act 1961",
 		"3 completed month(s), compounded",
 		"7 day(s), simple, on a 365-day year",
@@ -149,7 +149,7 @@ func TestFormalNoticeCitesTheSectionsAndShowsItsWorking(t *testing.T) {
 
 func TestFormalNoticeWithoutAWrittenAgreementCitesTheFifteenDayLimb(t *testing.T) {
 	invs := testInvoices(t)
-	got := FormalNotice(testSupplier(), invs[0], mustDay(t, "2026-06-15"), BankRateDefaultPct)
+	got := FormalNotice(testSupplier(), invs[0], mustDay(t, "2026-06-15"), savedRate)
 
 	if !mentions(got, "no agreement in writing") {
 		t.Errorf("notice should say there is no agreement in writing\n---\n%s", got)
@@ -164,7 +164,7 @@ func TestFormalNoticeWithoutAWrittenAgreementCitesTheFifteenDayLimb(t *testing.T
 
 func TestFormalNoticeFollowsTheBankRateOverride(t *testing.T) {
 	invs := testInvoices(t)
-	got := FormalNotice(testSupplier(), invs[0], mustDay(t, "2026-06-15"), 5.75)
+	got := FormalNotice(testSupplier(), invs[0], mustDay(t, "2026-06-15"), FlatRate(5.75))
 
 	for _, want := range []string{"Bank Rate of 5.75% per annum", "17.25% per annum"} {
 		if !mentions(got, want) {
@@ -181,10 +181,10 @@ func TestSamadhaanPacket(t *testing.T) {
 	invs := testInvoices(t)
 	asOf := mustDay(t, "2026-06-15")
 
-	got := SamadhaanPacket(sup, "Nandi Agro Equipment Ltd", invs, asOf, BankRateDefaultPct)
+	got := SamadhaanPacket(sup, "Nandi Agro Equipment Ltd", invs, asOf, savedRate)
 
 	want := []string{
-		"MSME SAMADHAAN — WORKING PAPER FOR A REFERENCE UNDER SECTION 18",
+		"FACILITATION COUNCIL — WORKING PAPER FOR A REFERENCE UNDER SECTION 18",
 		"Prepared on 15 June 2026",
 		"APPLICANT (SUPPLIER)",
 		"UDYAM-KR-03-0001234",
@@ -235,7 +235,7 @@ func TestSamadhaanPacket(t *testing.T) {
 
 func TestSamadhaanPacketWithNothingOutstanding(t *testing.T) {
 	invs := testInvoices(t)
-	got := SamadhaanPacket(testSupplier(), "Unrelated Traders", invs[2:3], mustDay(t, "2026-06-15"), BankRateDefaultPct)
+	got := SamadhaanPacket(testSupplier(), "Unrelated Traders", invs[2:3], mustDay(t, "2026-06-15"), savedRate)
 
 	if !mentions(got, "No unpaid invoices for this buyer") {
 		t.Errorf("packet should say plainly that there is nothing to claim\n---\n%s", got)
@@ -247,7 +247,7 @@ func TestSamadhaanPacketWithNothingOutstanding(t *testing.T) {
 
 func TestSamadhaanPacketWithAnEmptySupplierProfile(t *testing.T) {
 	invs := testInvoices(t)
-	got := SamadhaanPacket(Supplier{}, "Nandi Agro Equipment Ltd", invs, mustDay(t, "2026-06-15"), BankRateDefaultPct)
+	got := SamadhaanPacket(Supplier{}, "Nandi Agro Equipment Ltd", invs, mustDay(t, "2026-06-15"), savedRate)
 
 	if !strings.Contains(got, "Udyam Registration No.  : —") {
 		t.Errorf("a missing Udyam number should show as a visible blank to be filled in\n---\n%s", got)
@@ -265,9 +265,9 @@ func TestDocumentsNeverClaimToHaveSentOrFiledAnything(t *testing.T) {
 	asOf := mustDay(t, "2026-06-15")
 
 	docs := map[string]string{
-		"reminder": ReminderLetter(sup, invs[0], asOf, BankRateDefaultPct),
-		"notice":   FormalNotice(sup, invs[0], asOf, BankRateDefaultPct),
-		"packet":   SamadhaanPacket(sup, "Nandi Agro Equipment Ltd", invs, asOf, BankRateDefaultPct),
+		"reminder": ReminderLetter(sup, invs[0], asOf, savedRate),
+		"notice":   FormalNotice(sup, invs[0], asOf, savedRate),
+		"packet":   SamadhaanPacket(sup, "Nandi Agro Equipment Ltd", invs, asOf, savedRate),
 	}
 	forbidden := []string{
 		"we have sent", "has been emailed", "we have filed", "has been filed with",
@@ -294,8 +294,8 @@ func TestGeneratedDocumentLinesFitOnPaper(t *testing.T) {
 	// Prose must wrap inside lineWidth; the Samadhaan schedule is a wide
 	// table and says so itself, so only the letters are checked here.
 	docs := map[string]string{
-		"reminder": ReminderLetter(sup, invs[1], asOf, BankRateDefaultPct),
-		"notice":   FormalNotice(sup, invs[1], asOf, BankRateDefaultPct),
+		"reminder": ReminderLetter(sup, invs[1], asOf, savedRate),
+		"notice":   FormalNotice(sup, invs[1], asOf, savedRate),
 	}
 	for name, doc := range docs {
 		for i, line := range strings.Split(doc, "\n") {

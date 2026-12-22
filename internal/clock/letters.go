@@ -11,6 +11,23 @@ import (
 // convention, not a statutory period.
 const NoticePayDays = 15
 
+// Where a new delayed-payment case is filed, and since when. The Samadhaan
+// portal keeps only cases filed before that date.
+// Source: Ministry of MSME letter of 3 October 2025, https://taxguru.in/?p=994192,
+// and the notice on https://samadhaan.msme.gov.in.
+const (
+	FilingPortal      = "MSME ODR portal, https://odr.msme.gov.in"
+	FilingPortalSince = "15 October 2025"
+)
+
+// itAct2025From is the first day of the Income-tax Act 2025; section 43B(h) of
+// the 1961 Act covers expenses of the three years before it.
+// Source: https://egazette.gov.in/WriteReadData/2025/265620.pdf (section 37).
+var (
+	itAct2025From = NewDay(2026, 4, 1)
+	s43BhFrom     = NewDay(2023, 4, 1)
+)
+
 // lineWidth is the column the generated documents wrap at, so a print-out
 // lands inside the margins of A4 paper.
 const lineWidth = 78
@@ -26,18 +43,19 @@ Prepared on your own machine. Nothing has been sent, emailed or filed. Review
 the wording, put it on your letterhead, sign it, and issue it yourself — and
 keep proof of delivery, which a Facilitation Council will ask for.`
 
-// packetFooter closes the Samadhaan working paper.
+// packetFooter closes the council working paper.
 const packetFooter = `------------------------------------------------------------------------------
-Prepared on your own machine. Nothing has been sent, emailed or filed. A
-reference is made by the supplier, in person, on the MSME Samadhaan portal of
-the Ministry of Micro, Small and Medium Enterprises. Check every figure above
-against your own books and your buyer's ledger before you rely on it.`
+Prepared on your own machine. Nothing has been sent, emailed or filed. The
+supplier files the reference on the ` + FilingPortal + `.
+It is the only place for new cases since ` + FilingPortalSince + `; the older Samadhaan
+portal keeps cases filed before that. Check every figure above against your own
+books and your buyer's ledger before you rely on it.`
 
 // ReminderLetter drafts the first, polite request for payment: a plain
 // statement of the invoice, the date it fell due and what is outstanding, with
 // no demand and no threat.
-func ReminderLetter(sup Supplier, inv Invoice, asOf Day, bankRatePct float64) string {
-	st := inv.Status(asOf, bankRatePct)
+func ReminderLetter(sup Supplier, inv Invoice, asOf Day, rates Rates) string {
+	st := inv.Status(asOf, rates)
 	var b strings.Builder
 
 	writeLetterhead(&b, sup, asOf)
@@ -84,8 +102,8 @@ func ReminderLetter(sup Supplier, inv Invoice, asOf Day, bankRatePct float64) st
 // FormalNotice drafts the escalation: a notice of demand that states the
 // appointed day under s.15, the statutory interest under s.16 with its
 // working, the total claimed, and what the supplier will do next.
-func FormalNotice(sup Supplier, inv Invoice, asOf Day, bankRatePct float64) string {
-	st := inv.Status(asOf, bankRatePct)
+func FormalNotice(sup Supplier, inv Invoice, asOf Day, rates Rates) string {
+	st := inv.Status(asOf, rates)
 	var b strings.Builder
 
 	writeLetterhead(&b, sup, asOf)
@@ -126,8 +144,8 @@ func FormalNotice(sup Supplier, inv Invoice, asOf Day, bankRatePct float64) stri
 
 	n++
 	b.WriteString(wrapIndent(fmt.Sprintf(
-		"Section 16 of the Act makes you liable to pay compound interest, with monthly rests, at three times the Bank Rate notified by the Reserve Bank of India, from the appointed day. At a Bank Rate of %.2f%% per annum that is %.2f%% per annum. Computed from %s to %s the interest is %s%s, worked out as follows:",
-		bankRatePct, AnnualRatePct(bankRatePct), st.AppointedDay.Pretty(), asOf.Pretty(), rupee, FormatINR(st.Interest)),
+		"Section 16 of the Act makes you liable to pay compound interest, with monthly rests, at three times the Bank Rate notified by the Reserve Bank of India, from the appointed day. %sComputed from %s to %s the interest is %s%s, worked out as follows:",
+		rateClause(st.Period.Stretches, rates, asOf), st.AppointedDay.Pretty(), asOf.Pretty(), rupee, FormatINR(st.Interest)),
 		lineWidth, fmt.Sprintf("%d. ", n), "   ") + "\n\n")
 	b.WriteString(indentBlock(workingNote(st), "   "))
 	b.WriteString("\n")
@@ -137,7 +155,7 @@ func FormalNotice(sup Supplier, inv Invoice, asOf Day, bankRatePct float64) stri
 
 	item(fmt.Sprintf("We call upon you to pay that amount within %d days of receipt of this notice. Interest continues to accrue until payment is actually received.", NoticePayDays))
 
-	item("Should the amount remain unpaid, we may refer the dispute to the Micro and Small Enterprises Facilitation Council under section 18 of the Act, through the MSME Samadhaan portal, without further notice. Your attention is also drawn to section 43B(h) of the Income-tax Act 1961, under which a sum payable to a micro or small enterprise beyond the time limit in section 15 of the MSMED Act is allowed as a deduction only in the previous year in which it is actually paid.")
+	item("Should the amount remain unpaid, we may refer the dispute to the Micro and Small Enterprises Facilitation Council under section 18 of the Act, through the " + FilingPortal + ", without further notice." + taxNote(inv))
 
 	para(&b, "This notice is issued without prejudice to our other rights and remedies.")
 	writeSignOff(&b, sup)
@@ -145,17 +163,59 @@ func FormalNotice(sup Supplier, inv Invoice, asOf Day, bankRatePct float64) stri
 	return b.String()
 }
 
+// rateClause states the rate in the notice: the figure when one rate covers the
+// period, or that several apply, which the working then lists.
+func rateClause(used []Stretch, rates Rates, asOf Day) string {
+	if len(used) > 1 {
+		return "The Bank Rate changed during that time, so each rate is applied to the days it was in force. "
+	}
+	pct, ok := rates.On(asOf)
+	if len(used) == 1 {
+		pct, ok = used[0].BankRatePct, true
+	}
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("At a Bank Rate of %.2f%% per annum that is %.2f%% per annum. ", pct, AnnualRatePct(pct))
+}
+
+// taxNote tells the buyer about the deduction that late payment costs, under
+// the Act for the year of the expense. An invoice dated in one Act's time and
+// accepted in the other's gets both, because the buyer's books decide the year.
+func taxNote(inv Invoice) string {
+	const (
+		act1961 = "section 43B(h) of the Income-tax Act 1961"
+		act2025 = "section 37(2)(g) of the Income-tax Act 2025"
+		rule    = ", under which a sum payable to a micro or small enterprise beyond the time limit in section 15 of the MSMED Act is allowed as a deduction only in the "
+	)
+	first, last := inv.Date, inv.AcceptanceDate
+	if first.IsZero() {
+		first = last
+	}
+	switch {
+	case last.Before(s43BhFrom):
+		return ""
+	case last.Before(itAct2025From):
+		return " Your attention is also drawn to " + act1961 + rule + "previous year in which it is actually paid."
+	case first.Before(itAct2025From):
+		return " Your attention is also drawn to " + act1961 + " (expense of the year to 31 March 2026) or " + act2025 +
+			" (expense of a tax year from 1 April 2026)" + rule + "year in which it is actually paid."
+	default:
+		return " Your attention is also drawn to " + act2025 + rule + "tax year in which it is actually paid."
+	}
+}
+
 // SamadhaanPacket assembles everything a reference to the Micro and Small
 // Enterprises Facilitation Council needs against one buyer: the supplier's
 // Udyam registration, the buyer's details, the schedule of invoices, the
 // principal, the computed interest and the basis of the computation — on one
-// printable page the supplier can carry to the MSME Samadhaan portal.
+// printable page the supplier can work from on the MSME ODR portal.
 //
 // Only the named buyer's invoices are included; a reference lies against one
 // buyer at a time. Invoices settled in full are listed separately, so the
 // Council can see the whole dealing, and their late-payment interest is shown
 // but not claimed as principal.
-func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, bankRatePct float64) string {
+func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, rates Rates) string {
 	mine := ForBuyer(invoices, buyer)
 	var b strings.Builder
 
@@ -165,7 +225,7 @@ func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, b
 		fmt.Fprintf(&b, "%d. %s\n\n", n, title)
 	}
 
-	b.WriteString("MSME SAMADHAAN — WORKING PAPER FOR A REFERENCE UNDER SECTION 18\nMicro, Small and Medium Enterprises Development Act 2006\n")
+	b.WriteString("FACILITATION COUNCIL — WORKING PAPER FOR A REFERENCE UNDER SECTION 18\nMicro, Small and Medium Enterprises Development Act 2006\n")
 	fmt.Fprintf(&b, "Prepared on %s\n\n", asOf.Pretty())
 
 	section("APPLICANT (SUPPLIER)")
@@ -180,17 +240,17 @@ func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, b
 	writeField(&b, "Name", strings.TrimSpace(buyer))
 	writeField(&b, "GSTIN", firstGSTIN(mine))
 
-	unpaid, settled := split(mine, asOf, bankRatePct)
+	unpaid, settled := split(mine, asOf, rates)
 
 	b.WriteString("\n")
 	section("SCHEDULE OF INVOICES CLAIMED")
 	if len(unpaid) == 0 {
 		b.WriteString("   No unpaid invoices for this buyer as on the date above.\n")
 	} else {
-		b.WriteString(indentBlock(scheduleTable(unpaid, asOf, bankRatePct), "   "))
+		b.WriteString(indentBlock(scheduleTable(unpaid, asOf, rates), "   "))
 	}
 
-	sum := Totals(unpaid, asOf, bankRatePct)
+	sum := Totals(unpaid, asOf, rates)
 	b.WriteString("\n")
 	section("AMOUNT CLAIMED")
 	writeField(&b, "Invoices claimed", fmt.Sprintf("%d", len(unpaid)))
@@ -201,15 +261,15 @@ func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, b
 	if len(settled) > 0 {
 		b.WriteString("\n")
 		section("INVOICES ALREADY SETTLED (shown for completeness, not claimed)")
-		b.WriteString(indentBlock(scheduleTable(settled, asOf, bankRatePct), "   "))
-		late := Totals(settled, asOf, bankRatePct)
+		b.WriteString(indentBlock(scheduleTable(settled, asOf, rates), "   "))
+		late := Totals(settled, asOf, rates)
 		fmt.Fprintf(&b, "\n   Interest on invoices settled after the appointed day: %s%s.\n",
 			rupee, FormatINR(late.Interest))
 	}
 
 	b.WriteString("\n")
 	section("BASIS OF COMPUTATION")
-	b.WriteString(indentBlock(basisNote(bankRatePct), "   "))
+	b.WriteString(indentBlock(basisNote(mine, rates, asOf), "   "))
 
 	b.WriteString("\n")
 	section("DOCUMENTS TO ATTACH")
@@ -225,7 +285,7 @@ func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, b
 }
 
 // scheduleTable renders the invoice schedule as a fixed-width table.
-func scheduleTable(invoices []Invoice, asOf Day, bankRatePct float64) string {
+func scheduleTable(invoices []Invoice, asOf Day, rates Rates) string {
 	cols := []column{
 		{head: "Invoice"},
 		{head: "Inv. date"},
@@ -239,7 +299,7 @@ func scheduleTable(invoices []Invoice, asOf Day, bankRatePct float64) string {
 	}
 	rows := make([][]string, 0, len(invoices))
 	for _, inv := range invoices {
-		st := inv.Status(asOf, bankRatePct)
+		st := inv.Status(asOf, rates)
 		rows = append(rows, []string{
 			inv.No,
 			inv.Date.String(),
@@ -264,7 +324,16 @@ func workingNote(st Status) string {
 	row := func(label, value string) { fmt.Fprintf(&b, "%-14s : %s\n", label, value) }
 	row("Principal", rupee+FormatINR(p.Principal))
 	row("Period", fmt.Sprintf("%s to %s (%d days)", p.From.Pretty(), p.To.Pretty(), p.Days))
-	row("Rate", fmt.Sprintf("%.2f%% per annum (%d x Bank Rate of %.2f%%)", p.AnnualRatePct, InterestMultiple, p.BankRatePct))
+	for _, s := range p.Stretches {
+		if len(p.Stretches) == 1 {
+			row("Rate", fmt.Sprintf("%.2f%% per annum (%d x Bank Rate of %.2f%%)", s.AnnualRatePct, InterestMultiple, s.BankRatePct))
+			break
+		}
+		row("Rate", fmt.Sprintf("%s to %s, %d x %.2f%% = %.2f%% per annum", s.From, s.To, InterestMultiple, s.BankRatePct, s.AnnualRatePct))
+	}
+	if p.UnratedDays > 0 {
+		row("Not charged", fmt.Sprintf("%d day(s) with no Bank Rate on record", p.UnratedDays))
+	}
 	row("Monthly rests", fmt.Sprintf("%d completed month(s), compounded", p.CompletedMonths))
 	row("Part month", fmt.Sprintf("%d day(s), simple, on a %d-day year", p.PartMonthDays, DaysInYear))
 	row("Interest", rupee+FormatINR(st.Interest))
@@ -272,12 +341,12 @@ func workingNote(st Status) string {
 }
 
 // basisNote states the rules and the figures the computation rests on.
-func basisNote(bankRatePct float64) string {
+func basisNote(invoices []Invoice, rates Rates, asOf Day) string {
 	paras := []string{
 		fmt.Sprintf("Appointed day (s.15): the date agreed in writing, or %d days from the day of acceptance or deemed acceptance where there is no agreement in writing. A period agreed in writing may in no case exceed %d days from acceptance, so any longer agreed date is read down to %d days.",
 			NoAgreementDays, MaxAgreedDays, MaxAgreedDays),
-		fmt.Sprintf("Interest (s.16): compound interest with monthly rests at three times the Bank Rate notified by the Reserve Bank of India, from the appointed day. The Bank Rate is taken as %.2f%% per annum, giving %.2f%% per annum. Interest for each completed month from the appointed day is added to the balance and itself carries interest; the trailing part month is charged as simple interest on a %d-day year.",
-			bankRatePct, AnnualRatePct(bankRatePct), DaysInYear),
+		fmt.Sprintf("Interest (s.16): compound interest with monthly rests at three times the Bank Rate notified by the Reserve Bank of India, from the appointed day. %sInterest for each completed month from the appointed day is added to the balance and itself carries interest; the trailing part month is charged as simple interest on a %d-day year.",
+			ratesUsed(invoices, rates, asOf), DaysInYear),
 		"The Bank Rate changes. Confirm the rate that applied over this period against the Reserve Bank of India's own notification and re-run the figures if it differs.",
 		"The appointed day shown is the last day of the statutory period. Section 2(b) of the Act defines the appointed day as the day immediately following the expiry of that period, so interest here runs from the day after the date shown.",
 		"Where an invoice has been part paid, interest is computed on the principal still outstanding from the appointed day, which understates rather than overstates the claim.",
@@ -289,9 +358,37 @@ func basisNote(bankRatePct float64) string {
 	return strings.Join(paras, "\n\n") + "\n"
 }
 
-func split(invoices []Invoice, asOf Day, bankRatePct float64) (unpaid, settled []Invoice) {
+// ratesUsed names the Bank Rates behind a set of invoices, from the first
+// appointed day among them to the date of the paper.
+func ratesUsed(invoices []Invoice, rates Rates, asOf Day) string {
+	from := asOf
+	unrated := 0
 	for _, inv := range invoices {
-		if inv.Status(asOf, bankRatePct).State == Settled {
+		if d := inv.AppointedDay(); !d.IsZero() && d.Before(from) {
+			from = d
+		}
+		unrated += inv.Status(asOf, rates).Period.UnratedDays
+	}
+	used := rates.Stretches(from, asOf)
+	text := ""
+	if len(used) > 1 {
+		parts := make([]string, len(used))
+		for i, s := range used {
+			parts[i] = fmt.Sprintf("%.2f%% from %s to %s", s.BankRatePct, s.From.Pretty(), s.To.Pretty())
+		}
+		text = "The Bank Rate was " + strings.Join(parts, "; ") + ". Three times each rate is charged for the days it was in force, and a month in which the rate changed is charged in proportion to those days. "
+	} else if pct, ok := rates.On(asOf); ok {
+		text = fmt.Sprintf("The Bank Rate is taken as %.2f%% per annum, giving %.2f%% per annum. ", pct, AnnualRatePct(pct))
+	}
+	if unrated > 0 {
+		text += fmt.Sprintf("%d invoice day(s) carry no interest here because no Bank Rate is on record for them, so the claim is too low. ", unrated)
+	}
+	return text
+}
+
+func split(invoices []Invoice, asOf Day, rates Rates) (unpaid, settled []Invoice) {
+	for _, inv := range invoices {
+		if inv.Status(asOf, rates).State == Settled {
 			settled = append(settled, inv)
 			continue
 		}

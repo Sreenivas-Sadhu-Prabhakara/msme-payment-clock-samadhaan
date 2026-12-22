@@ -7,18 +7,9 @@ import (
 )
 
 // Statutory constants. Every figure the computation depends on is named here,
-// once, so it can be checked against the Act and against the current rate
-// published by the Reserve Bank of India.
+// once, so it can be checked against the Act. The Reserve Bank of India Bank
+// Rate changes by date and is kept in rates.go.
 const (
-	// BankRateDefaultPct is the default Reserve Bank of India Bank Rate, in
-	// percent per year, used when the user has not entered one.
-	//
-	// The Bank Rate CHANGES whenever the RBI revises it, and the statutory
-	// interest under s.16 is three times whatever the Bank Rate is for the
-	// period concerned. Treat this only as a starting value: confirm the
-	// current Bank Rate with the RBI and override it in the tool.
-	BankRateDefaultPct = 6.50
-
 	// InterestMultiple is the statutory multiple of the Bank Rate at which
 	// interest is payable under s.16 of the MSMED Act 2006 — "three times of
 	// the bank rate notified by the Reserve Bank".
@@ -54,17 +45,20 @@ func AnnualRatePct(bankRatePct float64) float64 {
 // two dates under s.16 of the MSMED Act 2006: compound interest with monthly
 // rests at three times the Reserve Bank of India Bank Rate.
 //
+// Each Bank Rate is charged for the days it was in force. A month in which the
+// rate changed is charged at the average of the rates, weighted by their days.
+//
 // "Monthly rests" is implemented literally. Interest for each completed
 // calendar month from the start date is added to the balance and itself earns
 // interest from then on, at one twelfth of the annual rate. Whatever is left
 // after the last complete month — the trailing part-month — is charged as
 // simple interest on that balance, pro-rated over a 365-day year.
 //
-// Dates are inclusive of the start and exclusive of the end, so an unpaid
+// The first day charged is the day after from and the last is to, so an unpaid
 // invoice carries no interest on the appointed day itself. The result is not
 // rounded; round once, at the point where the figure is shown or printed.
-func Interest(principal float64, from, to Day, bankRatePct float64) float64 {
-	interest, _, _ := accrue(principal, from, to, bankRatePct)
+func Interest(principal float64, from, to Day, rates Rates) float64 {
+	interest, _, _ := accrue(principal, from, to, rates)
 	return interest
 }
 
@@ -75,17 +69,18 @@ func Interest(principal float64, from, to Day, bankRatePct float64) float64 {
 // Each monthly rest is measured from the start date itself rather than from the
 // previous rest, so a clamped short month does not drag every later rest
 // backwards: from 31 January the rests fall on 29 February, 31 March, 30 April.
-func accrue(principal float64, from, to Day, bankRatePct float64) (interest float64, months, partDays int) {
-	if principal <= 0 || bankRatePct <= 0 || from.IsZero() || to.IsZero() || !to.After(from) {
+func accrue(principal float64, from, to Day, rates Rates) (interest float64, months, partDays int) {
+	if principal <= 0 || from.IsZero() || to.IsZero() || !to.After(from) {
 		return 0, 0, 0
 	}
-	annual := AnnualRatePct(bankRatePct) / 100
 	balance := principal
 	for !from.AddMonths(months + 1).After(to) {
+		annual := rates.annualPct(from.AddMonths(months), from.AddMonths(months+1)) / 100
 		balance += balance * annual / MonthsInYear
 		months++
 	}
 	if days := from.AddMonths(months).DaysUntil(to); days > 0 {
+		annual := rates.annualPct(from.AddMonths(months), to) / 100
 		balance += balance * annual * float64(days) / DaysInYear
 		partDays = days
 	}
@@ -95,32 +90,37 @@ func accrue(principal float64, from, to Day, bankRatePct float64) (interest floa
 // InterestPeriod describes how an interest figure was arrived at, so a printed
 // document can show the working rather than just the number.
 type InterestPeriod struct {
-	From            Day     `json:"from"`
-	To              Day     `json:"to"`
-	Days            int     `json:"days"`
-	CompletedMonths int     `json:"completedMonths"`
-	PartMonthDays   int     `json:"partMonthDays"`
-	BankRatePct     float64 `json:"bankRatePct"`
-	AnnualRatePct   float64 `json:"annualRatePct"`
-	Principal       float64 `json:"principal"`
-	Interest        float64 `json:"interest"`
+	From            Day       `json:"from"`
+	To              Day       `json:"to"`
+	Days            int       `json:"days"`
+	CompletedMonths int       `json:"completedMonths"`
+	PartMonthDays   int       `json:"partMonthDays"`
+	Stretches       []Stretch `json:"stretches"`
+	// UnratedDays are days before the first Bank Rate on record. They carry no
+	// interest, so the figure is too low until the user adds the rate.
+	UnratedDays int     `json:"unratedDays"`
+	Principal   float64 `json:"principal"`
+	Interest    float64 `json:"interest"`
 }
 
 // Describe computes the interest and the shape of the period it accrued over.
-func Describe(principal float64, from, to Day, bankRatePct float64) InterestPeriod {
-	interest, months, partDays := accrue(principal, from, to, bankRatePct)
+func Describe(principal float64, from, to Day, rates Rates) InterestPeriod {
+	interest, months, partDays := accrue(principal, from, to, rates)
 	p := InterestPeriod{
 		From:            from,
 		To:              to,
 		CompletedMonths: months,
 		PartMonthDays:   partDays,
-		BankRatePct:     bankRatePct,
-		AnnualRatePct:   AnnualRatePct(bankRatePct),
 		Principal:       principal,
 		Interest:        interest,
 	}
 	if !from.IsZero() && !to.IsZero() && to.After(from) {
 		p.Days = from.DaysUntil(to)
+		p.Stretches = rates.Stretches(from, to)
+		p.UnratedDays = p.Days
+		for _, s := range p.Stretches {
+			p.UnratedDays -= s.Days
+		}
 	}
 	return p
 }

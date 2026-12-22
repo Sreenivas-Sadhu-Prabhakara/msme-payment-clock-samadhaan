@@ -9,8 +9,14 @@ import (
 // the paise rather than to the last float bit.
 const tol = 0.005
 
+// savedPct is the single Bank Rate that data files from before December 2026
+// hold. Figures computed at it must never change.
+const savedPct = 6.50
+
+var savedRate = FlatRate(savedPct)
+
 func TestInterest(t *testing.T) {
-	// At the default Bank Rate of 6.50% the statutory rate is 19.50% a year,
+	// At one Bank Rate of 6.50% the statutory rate is 19.50% a year,
 	// so one monthly rest adds 19.50/12 = 1.625% of the balance.
 	tests := []struct {
 		name      string
@@ -99,7 +105,7 @@ func TestInterest(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			from, to := mustDay(t, tt.from), mustDay(t, tt.to)
-			got := Interest(tt.principal, from, to, tt.bankRate)
+			got := Interest(tt.principal, from, to, FlatRate(tt.bankRate))
 			if math.Abs(got-tt.want) > tol {
 				t.Fatalf("Interest(%.2f, %s, %s, %.2f) = %.6f, want %.6f",
 					tt.principal, tt.from, tt.to, tt.bankRate, got, tt.want)
@@ -120,7 +126,7 @@ func TestInterestWithUnsetDatesAccruesNothing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Interest(100000, tt.from, tt.to, BankRateDefaultPct); got != 0 {
+			if got := Interest(100000, tt.from, tt.to, savedRate); got != 0 {
 				t.Fatalf("Interest with an unset date = %.6f, want 0", got)
 			}
 		})
@@ -143,9 +149,9 @@ func TestInterestCompoundingExceedsSimpleInterest(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			to := mustDay(t, tt.to)
-			got := Interest(principal, from, to, BankRateDefaultPct)
+			got := Interest(principal, from, to, savedRate)
 
-			annual := AnnualRatePct(BankRateDefaultPct) / 100
+			annual := AnnualRatePct(savedPct) / 100
 			simple := principal * annual * float64(tt.months) / MonthsInYear
 			if got <= simple {
 				t.Fatalf("compound interest over %d months = %.2f, which does not exceed simple interest of %.2f",
@@ -166,7 +172,7 @@ func TestInterestGrowsWithTime(t *testing.T) {
 	from := mustDay(t, "2026-01-01")
 	var prev float64
 	for days := 1; days <= 400; days++ {
-		got := Interest(250000, from, from.AddDays(days), BankRateDefaultPct)
+		got := Interest(250000, from, from.AddDays(days), savedRate)
 		if got < prev {
 			t.Fatalf("interest fell from %.6f to %.6f at day %d", prev, got, days)
 		}
@@ -194,16 +200,16 @@ func TestDescribe(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Describe(100000, mustDay(t, tt.from), mustDay(t, tt.to), BankRateDefaultPct)
+			got := Describe(100000, mustDay(t, tt.from), mustDay(t, tt.to), savedRate)
 			if got.Days != tt.wantDays || got.CompletedMonths != tt.wantMonths || got.PartMonthDays != tt.wantPart {
 				t.Fatalf("Describe(%s..%s) = %d days, %d months, %d part days; want %d, %d, %d",
 					tt.from, tt.to, got.Days, got.CompletedMonths, got.PartMonthDays,
 					tt.wantDays, tt.wantMonths, tt.wantPart)
 			}
-			if got.AnnualRatePct != AnnualRatePct(BankRateDefaultPct) {
-				t.Fatalf("Describe annual rate = %.4f, want %.4f", got.AnnualRatePct, AnnualRatePct(BankRateDefaultPct))
+			if got.Days > 0 && (len(got.Stretches) != 1 || got.Stretches[0].Days != got.Days || got.Stretches[0].AnnualRatePct != 19.50) {
+				t.Fatalf("Describe stretches = %+v, want all %d days at 19.50%%", got.Stretches, got.Days)
 			}
-			if want := Interest(100000, mustDay(t, tt.from), mustDay(t, tt.to), BankRateDefaultPct); math.Abs(got.Interest-want) > 1e-9 {
+			if want := Interest(100000, mustDay(t, tt.from), mustDay(t, tt.to), savedRate); math.Abs(got.Interest-want) > 1e-9 {
 				t.Fatalf("Describe interest = %.6f, want %.6f from Interest", got.Interest, want)
 			}
 		})
@@ -236,9 +242,6 @@ func TestStatutoryConstants(t *testing.T) {
 	}
 	if InterestMultiple != 3 {
 		t.Fatalf("InterestMultiple = %d, want 3 (s.16 MSMED Act 2006)", InterestMultiple)
-	}
-	if BankRateDefaultPct != 6.50 {
-		t.Fatalf("BankRateDefaultPct = %.2f, want the documented default of 6.50", BankRateDefaultPct)
 	}
 	if DaysInYear != 365 {
 		t.Fatalf("DaysInYear = %d, want 365", DaysInYear)

@@ -151,7 +151,7 @@
     $("supplierAddress").value = data.supplier.address || "";
     $("supplierContact").value = data.supplier.contact || "";
     $("supplierEmail").value = data.supplier.email || "";
-    $("bankRatePct").value = data.bankRatePct;
+    $("bankRatePct").value = data.bankRatePct || "";
   }
 
   /* ---------------- rendering ---------------- */
@@ -176,14 +176,52 @@
       $("totalSub").textContent = sum.overdue + " invoice(s) past the appointed day as on " + state.asOf + ".";
     }
 
-    $("rateLine").textContent = "Statutory rate: " + state.interestMultiple + " × Bank Rate of " +
-      state.bankRatePct.toFixed(2) + "% = " + state.annualRatePct.toFixed(2) +
-      "% a year, compounded with monthly rests. The default is " +
-      state.bankRateDefaultPct.toFixed(2) + "% — the Bank Rate changes, so check the current one.";
-
+    renderRates();
     renderRows();
     renderBuyers();
     tick();
+  }
+
+  function renderRates() {
+    var rate = state.interestMultiple + " × Bank Rate of " + state.asOfBankRatePct.toFixed(2) + "% = " +
+      state.annualRatePct.toFixed(2) + "% a year, compounded with monthly rests.";
+    if (state.bankRatePct) {
+      $("rateLine").textContent = "Statutory rate: " + rate + " Your one rate is used for the whole of every delay.";
+    } else if (state.asOfBankRatePct) {
+      $("rateLine").textContent = "Statutory rate on " + state.asOf + ": " + rate +
+        " Earlier days are charged at the rate in force on them.";
+    } else {
+      $("rateLine").textContent = "No Bank Rate is on record for " + state.asOf +
+        ", so no interest is charged for that day. Add the rate below.";
+    }
+
+    $("rateNote").hidden = !state.rateNote;
+    $("rateNoteText").textContent = state.rateNote;
+
+    var body = $("rateRows");
+    body.textContent = "";
+    state.bankRates.forEach(function (step) {
+      var tr = document.createElement("tr");
+      var from = document.createElement("td");
+      if (step.source) {
+        var link = el("a", step.from);
+        link.href = step.source;
+        from.appendChild(link);
+      } else {
+        from.appendChild(el("span", step.from + " (yours) "));
+        var remove = el("button", "Remove", "btn ghost");
+        remove.type = "button";
+        remove.setAttribute("data-remove-rate", step.from);
+        remove.setAttribute("aria-label", "Remove your Bank Rate from " + step.from);
+        from.appendChild(remove);
+      }
+      tr.appendChild(from);
+      tr.appendChild(el("td", step.pct.toFixed(2) + "%", "num"));
+      tr.appendChild(el("td", (step.pct * state.interestMultiple).toFixed(2) + "%", "num"));
+      body.appendChild(tr);
+    });
+    $("ratesChecked").textContent = "Checked against the RBI on " + state.ratesCheckedOn +
+      ". If the RBI has changed the Bank Rate since, add the new rate and its first day.";
   }
 
   function stateWord(status) {
@@ -233,6 +271,9 @@
     if (view.amountReceived > 0) cell.appendChild(line("Received " + amount(view.amountReceived)));
     cell.appendChild(line("Unpaid " + amount(status.outstandingPrincipal)));
     cell.appendChild(line("Interest " + amount(status.interest)));
+    if (status.period.unratedDays > 0) {
+      cell.appendChild(line(status.period.unratedDays + " day(s) not charged: no Bank Rate on record"));
+    }
     var total = el("div");
     total.appendChild(el("b", amount(status.totalDue)));
     cell.appendChild(total);
@@ -388,8 +429,15 @@
   function showDocument(doc) {
     $("docTitle").textContent = doc.title;
     $("docText").textContent = doc.text;
+    $("docNote").textContent = doc.note;
+    $("docNote").hidden = !doc.note;
     $("docCard").hidden = false;
-    $("docCard").scrollIntoView({ block: "start" });
+    (doc.note ? $("docNote") : $("docCard")).scrollIntoView({ block: "start" });
+  }
+
+  function closeDocument() {
+    $("docCard").hidden = true;
+    $("docNote").hidden = true;
   }
 
   function requestDocument(kind, invoiceId, buyer) {
@@ -440,6 +488,29 @@
     });
   }
 
+  /* ---------------- Bank Rates ---------------- */
+
+  function saveSettings(supplier, bankRatePct, ownRates) {
+    clearMessage();
+    return jsonPost("/api/settings" + asOfQuery(), {
+      supplier: supplier,
+      bankRatePct: bankRatePct,
+      bankRates: ownRates
+    }).then(function (data) {
+      closeDocument(); // it may hold figures at the earlier rate
+      apply(data);
+      $("bankRatePct").value = data.bankRatePct || "";
+      return data;
+    });
+  }
+
+  // saveRates changes only the rates and leaves unsaved typing in the details alone.
+  function saveRates(bankRatePct, ownRates, message) {
+    return saveSettings(state.supplier, bankRatePct, ownRates).then(function () {
+      showMessage(message, false);
+    });
+  }
+
   /* ---------------- wiring ---------------- */
 
   function wire() {
@@ -469,21 +540,41 @@
 
     $("settingsForm").addEventListener("submit", function (event) {
       event.preventDefault();
-      clearMessage();
-      jsonPost("/api/settings" + asOfQuery(), {
-        supplier: {
-          name: $("supplierName").value,
-          udyamNumber: $("udyamNumber").value,
-          address: $("supplierAddress").value,
-          contact: $("supplierContact").value,
-          email: $("supplierEmail").value
-        },
-        bankRatePct: number($("bankRatePct").value)
-      }).then(function (data) {
-        apply(data);
+      if (!state) return;
+      if ($("bankRatePct").validity.badInput) {
+        showMessage("Enter the Bank Rate as a number, or leave it blank to use the RBI rates by date.", true);
+        return;
+      }
+      saveSettings({
+        name: $("supplierName").value,
+        udyamNumber: $("udyamNumber").value,
+        address: $("supplierAddress").value,
+        contact: $("supplierContact").value,
+        email: $("supplierEmail").value
+      }, number($("bankRatePct").value), state.ownBankRates).then(function (data) {
         fillDetails(data);
         showMessage("Your details and the Bank Rate are saved.", false);
       }).catch(fail);
+    });
+
+    $("takeRates").addEventListener("click", function () {
+      saveRates(0, state.ownBankRates, "Every delay is now charged at the RBI rate for each period.").catch(fail);
+    });
+
+    $("addRate").addEventListener("click", function () {
+      var step = { from: $("newRateFrom").value, pct: number($("newRatePct").value) };
+      saveRates(state.bankRatePct, state.ownBankRates.concat([step]), "Bank Rate added.").then(function () {
+        $("newRateFrom").value = "";
+        $("newRatePct").value = "";
+      }).catch(fail);
+    });
+
+    $("rateRows").addEventListener("click", function (event) {
+      var button = event.target.closest("button[data-remove-rate]");
+      if (!button) return;
+      var from = button.getAttribute("data-remove-rate");
+      saveRates(state.bankRatePct, state.ownBankRates.filter(function (step) { return step.from !== from; }),
+        "Your Bank Rate from " + from + " is removed.").catch(fail);
     });
 
     $("asOf").addEventListener("change", function () {
@@ -521,9 +612,7 @@
 
     $("printDoc").addEventListener("click", printDocument);
     $("copyDoc").addEventListener("click", copyDocument);
-    $("closeDoc").addEventListener("click", function () {
-      $("docCard").hidden = true;
-    });
+    $("closeDoc").addEventListener("click", closeDocument);
   }
 
   wireTheme();
