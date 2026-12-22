@@ -545,3 +545,28 @@ func TestAnOwnRateIsSavedAndUsedFromItsDate(t *testing.T) {
 		t.Fatalf("rate before/after the own step = %.2f/%.2f, want 6.25/6.00", before, after)
 	}
 }
+
+func TestDaysWithoutABankRateAreNamedBesideTheTotal(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	old := strings.NewReplacer("2026-01-05", "2022-12-31", "2026-01-10", "2022-12-31").Replace(validInvoice)
+	// The appointed day is 15 January 2023, so 16 January to 7 February has no built-in rate.
+	got := decodeState(t, do(t, h, "POST", "/api/invoices", old))
+	if want := "The total is too low: 23 invoice day(s) before 08 February 2023"; !strings.Contains(got.RateNote, want) {
+		t.Fatalf("rate note = %q, want %q", got.RateNote, want)
+	}
+	got = decodeState(t, do(t, h, "POST", "/api/settings", `{"supplier":{},"bankRatePct":0,"bankRates":[{"from":"2022-12-07","pct":6.5}]}`))
+	if got.RateNote != "" {
+		t.Fatalf("rate note = %q once the earlier rate is added, want none", got.RateNote)
+	}
+}
+
+func TestNoNoticeOfDemandForAnInvoiceThatIsNotLate(t *testing.T) {
+	h, _, _ := newTestServer(t)
+	id := decodeState(t, do(t, h, "POST", "/api/invoices", validInvoice)).Invoices[0].ID
+	for asOf, code := range map[string]int{"2026-01-25": http.StatusBadRequest, "2026-01-26": http.StatusOK} {
+		rec := do(t, h, "POST", "/api/documents", `{"kind":"notice","invoiceId":"`+id+`","asOf":"`+asOf+`"}`)
+		if rec.Code != code {
+			t.Errorf("notice as on %s (appointed day 2026-01-25) = %d, want %d: %s", asOf, rec.Code, code, rec.Body.String())
+		}
+	}
+}

@@ -31,7 +31,7 @@ appointed day = agreed date, if one was agreed in writing
               = day of acceptance + 45 days, if the agreed date is later than that
 ```
 
-Under **s.16**, once the appointed day has passed the buyer is liable to pay *compound interest with monthly interest to the supplier on that amount from the appointed day at three times of the bank rate notified by the Reserve Bank*. Those monthly rests are implemented literally:
+Under **s.16**, once the appointed day has passed the buyer is liable to pay *compound interest with monthly rests to the supplier on that amount from the appointed day at three times of the bank rate notified by the Reserve Bank*. Those monthly rests are implemented literally:
 
 ```
 annual rate       = 3 x RBI Bank Rate in force; in a month or part month where it
@@ -43,7 +43,7 @@ interest          = balance - principal
 
 Monthly rests are measured from the appointed day itself, and short months are handled properly: a rest falling on 31 January lands on 28 or 29 February, never on 2 March. Section 2(b) of the Act defines the appointed day as the day immediately following the expiry of the statutory period, so interest runs from the day after the date the tool shows.
 
-**s.18** lets a supplier refer the dispute to the Micro and Small Enterprises Facilitation Council. Since 15 October 2025 every new case is filed on the **MSME ODR portal**, <https://odr.msme.gov.in>. The older MSME Samadhaan portal only keeps the cases filed before that date.
+**s.18** lets a supplier refer the dispute to the Micro and Small Enterprises Facilitation Council. Since 15 October 2025 every new case is filed on the **MSME ODR portal**, <https://odr.msme.gov.in>. The older MSME Samadhaan portal only keeps the cases filed before that date. The MSMED (Amendment) Act 2026, in force since 15 October 2026, changed how councils handle a case. It did not change the 15 and 45 days or the interest rate. The tool does not track the new council steps and time limits: ask your council.
 
 One line for buyers: a sum payable to a micro or small enterprise beyond the s.15 time limit is allowed as a deduction only in the year in which it is actually paid. For an expense of the year to 31 March 2026 that is **s.43B(h) of the Income-tax Act 1961**; from 1 April 2026 it is **s.37(2)(g) of the Income-tax Act 2025**. The notice picks the section from the invoice and acceptance dates, and names both when they fall on either side of 1 April 2026.
 

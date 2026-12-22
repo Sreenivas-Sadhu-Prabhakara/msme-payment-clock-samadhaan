@@ -174,20 +174,25 @@ func (s *server) state(asOf clock.Day) stateResponse {
 }
 
 // rateNote warns about a saved single rate and shows what the dated rates would
-// give, so the user can choose. It is empty when the dated rates are in use.
+// give, so the user can choose. With the dated rates in use it warns only about
+// days that no rate covers, because they leave the total too low.
 func (s *server) rateNote(data ledger, asOf clock.Day, interest float64) string {
-	if data.BankRatePct <= 0 {
-		return ""
-	}
 	dated := clock.WithOwn(data.BankRates)
+	unrated := 0
+	for _, inv := range data.Invoices {
+		unrated += inv.Status(asOf, dated).Period.UnratedDays
+	}
+	if data.BankRatePct <= 0 {
+		if unrated == 0 {
+			return ""
+		}
+		return fmt.Sprintf("The total is too low: %d invoice day(s) before %s carry no interest, because no Bank Rate is on record for them. Add the rate under RBI Bank Rates by date.",
+			unrated, dated[0].From.Pretty())
+	}
 	note := clock.FlatRateNote(data.BankRatePct, dated, s.today())
 	if other := clock.Totals(data.Invoices, asOf, dated).Interest; other != interest {
 		note += fmt.Sprintf(" With the RBI rate for each period, the interest on all invoices is ₹ %s instead of ₹ %s.",
 			clock.FormatINR(other), clock.FormatINR(interest))
-	}
-	unrated := 0
-	for _, inv := range data.Invoices {
-		unrated += inv.Status(asOf, dated).Period.UnratedDays
 	}
 	if unrated > 0 {
 		note += fmt.Sprintf(" That leaves out %d invoice day(s) before %s, for which you would add the rate yourself.",
@@ -390,6 +395,13 @@ func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
 			out.Title = "Payment reminder — invoice " + inv.No
 			out.Text = clock.ReminderLetter(data.Supplier, inv, asOf, rates)
 		} else {
+			// Up to the appointed day, or when it was paid by then, nothing is
+			// overdue and a demand for interest would be false.
+			if st := inv.Status(asOf, rates); st.DaysOverdue == 0 {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("invoice %s is not late as on %s: its appointed day is %s. A notice of demand would claim interest that is not due. Send the reminder instead",
+					inv.No, asOf.Pretty(), st.AppointedDay.Pretty()))
+				return
+			}
 			out.Title = "Notice of demand — invoice " + inv.No
 			out.Text = clock.FormalNotice(data.Supplier, inv, asOf, rates)
 		}

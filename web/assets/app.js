@@ -46,7 +46,9 @@
     box.textContent = text;
     box.hidden = false;
     if (messageTimer) window.clearTimeout(messageTimer);
-    if (!isError) {
+    if (isError) {
+      box.scrollIntoView({ block: "center" }); // the button pressed can be far below it
+    } else {
       messageTimer = window.setTimeout(function () { box.hidden = true; }, 6000);
     }
   }
@@ -157,7 +159,13 @@
         ", so no interest is charged for that day. Add the rate below.";
     }
 
+    if (state.asOf > state.ratesCheckedOn && !state.bankRatePct) {
+      $("rateLine").textContent += " The built-in rates were last checked on " + state.ratesCheckedOn +
+        ": see that the RBI has not changed the Bank Rate since.";
+    }
+
     $("rateNote").hidden = !state.rateNote;
+    $("takeRates").hidden = !state.bankRatePct;
     $("rateNoteText").textContent = state.rateNote;
 
     var body = $("rateRows");

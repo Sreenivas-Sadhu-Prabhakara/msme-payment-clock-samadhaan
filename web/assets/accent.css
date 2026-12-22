@@ -1,1 +1,3 @@
 :root{--tool:#6d28d9}
+/* keep the top of what is scrolled to clear of the sticky top bar */
+#docNote,#docCard,#formCard{scroll-margin-top:72px}
