@@ -237,7 +237,7 @@ func TestSamadhaanPacketWithNothingOutstanding(t *testing.T) {
 	invs := testInvoices(t)
 	got := SamadhaanPacket(testSupplier(), "Unrelated Traders", invs[2:3], mustDay(t, "2026-06-15"), savedRate)
 
-	if !mentions(got, "No unpaid invoices for this buyer") {
+	if !mentions(got, "No overdue invoices for this buyer") {
 		t.Errorf("packet should say plainly that there is nothing to claim\n---\n%s", got)
 	}
 	if !strings.Contains(got, "Total claimed           : \u20b9 0.00") {
@@ -382,5 +382,19 @@ func TestFlattenAddress(t *testing.T) {
 		if got := flatten(tt.in); got != tt.want {
 			t.Fatalf("flatten(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+func TestSamadhaanPacketDoesNotClaimAnInvoiceThatCanStillBePaidInTime(t *testing.T) {
+	inv := Invoice{No: "N1", Date: NewDay(2026, 12, 1), AcceptanceDate: NewDay(2026, 12, 1), Amount: 100000, BuyerName: "Nandi"}
+	packet := func(asOf Day) string {
+		return SamadhaanPacket(Supplier{}, "Nandi", []Invoice{inv}, asOf, RBIBankRates)
+	}
+	// The appointed day is 16 December 2026: still in time on it, late the day after.
+	if got := packet(NewDay(2026, 12, 16)); !mentions(got, "Total claimed : ₹ 0.00") || !mentions(got, "INVOICES NOT YET DUE") {
+		t.Errorf("an invoice within time is claimed:\n%s", got)
+	}
+	if got := packet(NewDay(2026, 12, 17)); !mentions(got, "Principal outstanding : ₹ 1,00,000.00") || mentions(got, "INVOICES NOT YET DUE") {
+		t.Errorf("an overdue invoice is not claimed:\n%s", got)
 	}
 }

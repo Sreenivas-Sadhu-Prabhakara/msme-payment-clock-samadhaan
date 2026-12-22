@@ -212,8 +212,8 @@ func taxNote(inv Invoice) string {
 // printable page the supplier can work from on the MSME ODR portal.
 //
 // Only the named buyer's invoices are included; a reference lies against one
-// buyer at a time. Invoices settled in full are listed separately, so the
-// Council can see the whole dealing, and their late-payment interest is shown
+// buyer at a time. Invoices not yet due or settled in full are listed separately,
+// so the Council can see the whole dealing, and their late-payment interest is shown
 // but not claimed as principal.
 func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, rates Rates) string {
 	mine := ForBuyer(invoices, buyer)
@@ -240,23 +240,29 @@ func SamadhaanPacket(sup Supplier, buyer string, invoices []Invoice, asOf Day, r
 	writeField(&b, "Name", strings.TrimSpace(buyer))
 	writeField(&b, "GSTIN", firstGSTIN(mine))
 
-	unpaid, settled := split(mine, asOf, rates)
+	overdue, notDue, settled := split(mine, asOf, rates)
 
 	b.WriteString("\n")
 	section("SCHEDULE OF INVOICES CLAIMED")
-	if len(unpaid) == 0 {
-		b.WriteString("   No unpaid invoices for this buyer as on the date above.\n")
+	if len(overdue) == 0 {
+		b.WriteString("   No overdue invoices for this buyer as on the date above.\n")
 	} else {
-		b.WriteString(indentBlock(scheduleTable(unpaid, asOf, rates), "   "))
+		b.WriteString(indentBlock(scheduleTable(overdue, asOf, rates), "   "))
 	}
 
-	sum := Totals(unpaid, asOf, rates)
+	sum := Totals(overdue, asOf, rates)
 	b.WriteString("\n")
 	section("AMOUNT CLAIMED")
-	writeField(&b, "Invoices claimed", fmt.Sprintf("%d", len(unpaid)))
+	writeField(&b, "Invoices claimed", fmt.Sprintf("%d", len(overdue)))
 	writeField(&b, "Principal outstanding", rupee+FormatINR(sum.OutstandingPrincipal))
 	writeField(&b, "Interest under s.16", rupee+FormatINR(sum.Interest))
 	writeField(&b, "Total claimed", rupee+FormatINR(sum.TotalDue))
+
+	if len(notDue) > 0 {
+		b.WriteString("\n")
+		section("INVOICES NOT YET DUE (shown for completeness, not claimed)")
+		b.WriteString(indentBlock(scheduleTable(notDue, asOf, rates), "   "))
+	}
 
 	if len(settled) > 0 {
 		b.WriteString("\n")
@@ -386,15 +392,20 @@ func ratesUsed(invoices []Invoice, rates Rates, asOf Day) string {
 	return text
 }
 
-func split(invoices []Invoice, asOf Day, rates Rates) (unpaid, settled []Invoice) {
+// split sorts a buyer's invoices into those past the appointed day, which can
+// be claimed, those the buyer may still pay in time, and those settled.
+func split(invoices []Invoice, asOf Day, rates Rates) (overdue, notDue, settled []Invoice) {
 	for _, inv := range invoices {
-		if inv.Status(asOf, rates).State == Settled {
+		switch inv.Status(asOf, rates).State {
+		case Settled:
 			settled = append(settled, inv)
-			continue
+		case Within:
+			notDue = append(notDue, inv)
+		default:
+			overdue = append(overdue, inv)
 		}
-		unpaid = append(unpaid, inv)
 	}
-	return unpaid, settled
+	return overdue, notDue, settled
 }
 
 func firstGSTIN(invoices []Invoice) string {
